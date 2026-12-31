@@ -135,6 +135,38 @@ main = do
 
   check "empty object evaluates to Null" (evalR (object []) Null `approxEq` Null)
 
+  putStrLn "== if / and / or: same results as eager evaluation, branches evaluated only as needed =="
+  let lit :: Value -> Value
+      lit = id
+      truthy = [A.Bool True, num 1, A.toJSON ("a" :: String), A.toJSON [num 1], object ["k" .= num 1]]
+      falsy = [A.Bool False, Null, num 0, A.toJSON ("" :: String), A.toJSON ([] :: [Value])]
+      ifE args = evalR (object ["if" .= (args :: [Value])]) Null
+      andE args = evalR (object ["and" .= (args :: [Value])]) Null
+      orE args = evalR (object ["or" .= (args :: [Value])]) Null
+      varIf = object ["if" .= [object ["var" .= ("x" :: String)], num 1, num 2]]
+  forM_ truthy $ \c -> check ("if truthy " <> show c <> " -> then") (ifE [c, num 1, num 2] `approxEq` num 1)
+  forM_ falsy $ \c -> check ("if falsy " <> show c <> " -> else") (ifE [c, num 1, num 2] `approxEq` num 2)
+  check "if with 2 args, falsy condition -> null" (ifE [A.Bool False, num 1] `approxEq` Null)
+  check "if with 2 args, truthy condition -> then" (ifE [A.Bool True, num 1] `approxEq` num 1)
+  check "if with more than 3 args still throws" (throwsOn (object ["if" .= [A.Bool False, num 1, A.Bool True, num 2, num 3]]))
+  check "if with no args is null" (ifE [] `approxEq` Null)
+  check "if reads the condition from data" (evalR varIf (object ["x" .= A.Bool True]) `approxEq` num 1)
+  check "if reads the condition from data (falsy)" (evalR varIf (object ["x" .= num 0]) `approxEq` num 2)
+  check "and of truthy operands" (andE [lit (A.Bool True), num 1, A.toJSON ("a" :: String)] `approxEq` A.Bool True)
+  check "and with one falsy operand" (andE [A.Bool True, num 0, num 1] `approxEq` A.Bool False)
+  check "or of falsy operands" (orE [A.Bool False, Null, num 0] `approxEq` A.Bool False)
+  check "or with one truthy operand" (orE [A.Bool False, num 1, num 0] `approxEq` A.Bool True)
+  check "nested if inside the taken branch" (ifE [A.Bool True, object ["if" .= [A.Bool False, num 1, num 7]], num 2] `approxEq` num 7)
+  -- the untaken branch / later operand is not evaluated (these used to throw in the eager version)
+  let boom = object ["bucket" .= [num 5, A.toJSON ([] :: [Double])]] -- always throws (see "empty breaks throws")
+  check "boom throws when evaluated" (throwsOn boom)
+  check "untaken else branch is not evaluated" (ifE [A.Bool True, num 1, boom] `approxEq` num 1)
+  check "untaken then branch is not evaluated" (ifE [A.Bool False, boom, num 2] `approxEq` num 2)
+  check "and stops at the first falsy operand" (andE [A.Bool False, boom] `approxEq` A.Bool False)
+  check "or stops at the first truthy operand" (orE [A.Bool True, boom] `approxEq` A.Bool True)
+  check "a taken branch that throws still throws" (throwsOn (object ["if" .= [A.Bool True, boom, num 1]]))
+  check "an operand that is reached and throws still throws" (throwsOn (object ["and" .= [A.Bool True, boom]]))
+
   putStrLn "== documented ambiguity: data object whose FIRST key is an operator name =="
   let ambiguous = object ["in" .= num 1, "zzz" .= num 2] -- keys sorted: "in" first
   check "operator-named first key is (mis)read as operator [known caveat]" (evalR ambiguous Null `approxEq` Null)

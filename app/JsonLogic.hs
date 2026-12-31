@@ -132,6 +132,12 @@ jsonLogic tests data_ =
     applyOperation' "fold" (A.Array values) eatTheKey = applyOperation "fold" (V.toList values) data_ eatTheKey
     applyOperation' "on" (A.Array values) _ = applyOperation "on" (V.toList values) data_ False
     applyOperation' "switch" (A.Array values) _ = applyOperation "switch" (V.toList values) data_ False
+    -- Branches of 'if' / operands of 'and' / 'or' are evaluated only as far as needed. Previously every
+    -- argument was evaluated up front, so a rule shaped as a decision tree was walked in full on every call.
+    applyOperation' op (A.Array values) False
+      | op == "if" || op == "?:" = lazyIf (V.toList values)
+      | op == "and" = lazyAnd (V.toList values)
+      | op == "or" = lazyOr (V.toList values)
     applyOperation' "var" values eatTheKey = do
       resolvedValues <- jsonLogicValues values data_
       applyOperation "var" resolvedValues data_ eatTheKey
@@ -143,6 +149,27 @@ jsonLogic tests data_ =
         else do
           resolvedValues <- jsonLogic values data_
           pure $ A.object [operator .= resolvedValues]
+    lazyIf [c, t, e] = do
+      c' <- jsonLogic c data_
+      if not (toBool c') then jsonLogic t data_ else jsonLogic e data_
+    lazyIf [c, t] = do
+      c' <- jsonLogic c data_
+      if not (toBool c') then jsonLogic t data_ else pure A.Null
+    lazyIf args = do
+      resolved <- mapM (`jsonLogic` data_) args
+      A.toJSON <$> ifOp resolved
+    lazyAnd args = A.Bool <$> go args
+      where
+        go [] = pure True
+        go (x : xs) = do
+          x' <- jsonLogic x data_
+          if toBool x' then pure False else go xs
+    lazyOr args = A.Bool <$> go args
+      where
+        go [] = pure False
+        go (x : xs) = do
+          x' <- jsonLogic x data_
+          if not (toBool x') then pure True else go xs
 
 applyOperation :: (MonadThrow m, MonadCatch m, MonadIO m) => Key -> [Value] -> Value -> Bool -> m Value
 applyOperation "var" [A.Number ind] (A.Array arr) _ =
